@@ -113,6 +113,45 @@ export function canGiveFeedback(actor, evaluation, existingEntries = []) {
 }
 
 /**
+ * Validates whether an actor can save or update a feedback draft on an evaluation.
+ * Drafts do not count towards the 10-entry cap or the 3-per-author cap.
+ *
+ * @param {Object} actor - The user attempting to save a draft
+ * @param {Object} evaluation - The evaluation record
+ * @returns {{ allowed: boolean, reason?: string }}
+ */
+export function canSaveFeedbackDraft(actor, evaluation) {
+  if (!actor || !actor.id) {
+    return { allowed: false, reason: 'Actor must be signed in.' };
+  }
+
+  if (actor.active === false) {
+    return { allowed: false, reason: 'Inactive users cannot provide feedback.' };
+  }
+
+  if (!evaluation || !evaluation.id) {
+    return { allowed: false, reason: 'Person has no evaluation for this period.' };
+  }
+
+  const employeeId = evaluation.employeeId ?? evaluation.employee_id;
+  const supervisorId = evaluation.supervisorId ?? evaluation.supervisor_id;
+
+  if (actor.id === employeeId) {
+    return { allowed: false, reason: 'You cannot write feedback about yourself.' };
+  }
+
+  if (actor.id === supervisorId) {
+    return { allowed: false, reason: 'The direct supervisor evaluates directly and cannot submit colleague feedback.' };
+  }
+
+  if (!feedbackWindowOpen(evaluation)) {
+    return { allowed: false, reason: 'Feedback window is closed for this evaluation.' };
+  }
+
+  return { allowed: true };
+}
+
+/**
  * Checks if the evaluation supervisor can mark an entry as "not relevant".
  * Allowed only while the feedback window is open.
  *
