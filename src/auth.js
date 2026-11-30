@@ -7,14 +7,11 @@ import jwt from 'jsonwebtoken';
 import { query } from './db.js';
 
 const SECRET = process.env.JWT_SECRET || 'insecure-dev-secret';
-const EXPIRES_IN = '15m';
+const ACCESS_EXPIRES_IN = '15m';
+const REFRESH_EXPIRES_IN = '7d';
 
 /**
- * Sign a JWT for the given user row.
- * Payload stores token_version so the server can invalidate old tokens.
- *
- * @param {{ id: string, name: string, role: string, token_version: number, supervisor_id?: string | null }} user
- * @returns {string}
+ * Sign an access JWT for the given user row.
  */
 export function signToken(user) {
   return jwt.sign(
@@ -26,8 +23,33 @@ export function signToken(user) {
       tv: user.token_version,
     },
     SECRET,
-    { expiresIn: EXPIRES_IN }
+    { expiresIn: ACCESS_EXPIRES_IN }
   );
+}
+
+/**
+ * Sign a refresh token (long‑lived). Includes token_version for revocation.
+ */
+export function signRefreshToken(user) {
+  return jwt.sign(
+    {
+      id: user.id,
+      tv: user.token_version,
+    },
+    SECRET,
+    { expiresIn: REFRESH_EXPIRES_IN }
+  );
+}
+
+/**
+ * Verify a refresh token and return its payload.
+ */
+export function verifyRefreshToken(token) {
+  try {
+    return jwt.verify(token, SECRET);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -83,7 +105,6 @@ export async function requireAuth(req, res, next) {
 
 /**
  * Returns a middleware that requires one of the listed roles.
- * @param {...string} roles
  */
 export function requireRole(...roles) {
   return (req, res, next) => {
