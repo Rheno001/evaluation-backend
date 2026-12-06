@@ -14,10 +14,14 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import PDFDocument from 'pdfkit';
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth, requireRole } from '../auth.js';
 import { query, getClient } from '../db.js';
+import {
+  validateSignatureImage,
+  MAX_SIGNATURE_BODY_LIMIT,
+} from '../lib/signatureValidation.js';
 import {
   canAct,
   canReassign,
@@ -30,10 +34,46 @@ import {
 
 const router = Router();
 const SELF_EDITABLE = ['draft', 'goals_set', 'self_assessment'];
-const SIG_DATA_URL = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
-const MAX_SIG_CHARS = 400_000;
 const ALL_SLOTS = ['employee', 'supervisor', 'hr_officer'];
 const HR_ROLES = ['admin', 'hr_officer'];
+
+// Per-user in-memory rate limiter for signature saves (20 attempts per 15 minutes)
+const signatureRateLimitMap = new Map();
+const SIGNATURE_RATE_LIMIT_MAX = 20;
+const SIGNATURE_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
+
+export function checkSignatureRateLimit(userId, now = Date.now()) {
+  const cutoff = now - SIGNATURE_RATE_LIMIT_WINDOW_MS;
+  const timestamps = (signatureRateLimitMap.get(userId) || []).filter((t) => t > cutoff);
+  if (timestamps.length >= SIGNATURE_RATE_LIMIT_MAX) {
+    return false;
+  }
+  timestamps.push(now);
+  signatureRateLimitMap.set(userId, timestamps);
+  return true;
+}
+
+export function resetSignatureRateLimits() {
+  signatureRateLimitMap.clear();
+}
+
+function rateLimitSignature(req, res, next) {
+  if (!checkSignatureRateLimit(req.user.id)) {
+    return res.status(429).json({ error: 'Too many signature attempts. Please wait a few minutes and try again.' });
+  }
+  next();
+}
+
+const signatureJsonParser = express.json({ limit: MAX_SIGNATURE_BODY_LIMIT });
+function signatureBodyLimitError(err, _req, res, next) {
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({ error: 'Signature image payload is too large.' });
+  }
+  if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({ error: 'Invalid request body.' });
+  }
+  next(err);
+}
 
 async function statusAfterGoalsApproved(period) {
   const { rows } = await query('SELECT status FROM cycles WHERE period = $1', [period]);
@@ -102,7 +142,7 @@ function hasValue(v) {
 }
 
 function validSignatureImage(img) {
-  return typeof img === 'string' && img.length <= MAX_SIG_CHARS && SIG_DATA_URL.test(img);
+  return validateSignatureImage(img).ok;
 }
 
 async function checkPassword(userId, password) {
@@ -693,11 +733,12 @@ router.get('/signature/me', requireAuth, async (req, res, next) => {
 });
 
 // ── PUT /evaluations/signature/me ────────────────────────────────────────
-router.put('/signature/me', requireAuth, async (req, res, next) => {
+router.put('/signature/me', requireAuth, rateLimitSignature, signatureJsonParser, signatureBodyLimitError, async (req, res, next) => {
   try {
     const { image } = req.body ?? {};
-    if (!validSignatureImage(image)) {
-      return res.status(400).json({ error: 'Provide a PNG or JPEG data URL under 300KB.' });
+    const validation = validateSignatureImage(image);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
     }
     await query('UPDATE users SET signature_image = $1 WHERE id = $2', [image, req.user.id]);
     res.json({ ok: true });
@@ -707,7 +748,7 @@ router.put('/signature/me', requireAuth, async (req, res, next) => {
 });
 
 // ── POST /evaluations/:id/attach-signature ───────────────────────────────
-router.post('/:id/attach-signature', requireAuth, async (req, res, next) => {
+router.post('/:id/attach-signature', requireAuth, rateLimitSignature, signatureJsonParser, signatureBodyLimitError, async (req, res, next) => {
   try {
     const { id } = req.params;
     const { slot, password, image } = req.body ?? {};
@@ -732,18 +773,24 @@ router.post('/:id/attach-signature', requireAuth, async (req, res, next) => {
 
     if (slot === 'supervisor') {
       if (!isSupervisor) return res.status(403).json({ error: 'Only the assigned supervisor can sign this slot.' });
-      img = await resolveSignatureImage(req.user.id, image);
-    } else if (isEmployee) {
-      img = await resolveSignatureImage(req.user.id, image);
-    } else if (isSupervisor) {
-      // supervisor captures the employee's signature in person: must be freshly drawn
-      if (!validSignatureImage(image)) {
-        return res.status(400).json({ error: "Draw the employee's signature on screen." });
+    } else if (!isEmployee && !isSupervisor) {
+      return res.status(403).json({ error: 'You cannot sign this slot.' });
+    }
+
+    const hasSubmittedImage = image !== undefined && image !== null;
+    if (hasSubmittedImage) {
+      const validation = validateSignatureImage(image);
+      if (!validation.ok) {
+        return res.status(400).json({ error: validation.error });
       }
       img = image;
-      type = 'captured';
+      if (slot === 'employee' && !isEmployee && isSupervisor) {
+        type = 'captured';
+      }
+    } else if (slot === 'employee' && !isEmployee && isSupervisor) {
+      return res.status(400).json({ error: "Attach the employee's signature image." });
     } else {
-      return res.status(403).json({ error: 'You cannot sign this slot.' });
+      img = await resolveSignatureImage(req.user.id, null);
     }
 
     if (!img) return res.status(400).json({ error: 'No signature provided.' });
@@ -767,7 +814,7 @@ router.post('/:id/attach-signature', requireAuth, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.post('/:id/signoff-signature', requireAuth, async (req, res, next) => {
+router.post('/:id/signoff-signature', requireAuth, rateLimitSignature, signatureJsonParser, signatureBodyLimitError, async (req, res, next) => {
   try {
     const { id } = req.params;
     const { password, image } = req.body ?? {};
@@ -791,7 +838,16 @@ router.post('/:id/signoff-signature', requireAuth, async (req, res, next) => {
     }
     if (sigs.hr_officer) return res.status(409).json({ error: 'HR has already signed.' });
 
-    const img = await resolveSignatureImage(req.user.id, image);
+    let img;
+    if (image !== undefined && image !== null) {
+      const validation = validateSignatureImage(image);
+      if (!validation.ok) {
+        return res.status(400).json({ error: validation.error });
+      }
+      img = image;
+    } else {
+      img = await resolveSignatureImage(req.user.id, null);
+    }
     if (!img) return res.status(400).json({ error: 'No signature provided.' });
 
     await query(

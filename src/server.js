@@ -22,7 +22,12 @@ import {
 const app = express();
 
 // ── Middleware ────────────────────────────────────────────────────────────────
-app.use(express.json({ limit: '1mb' }));
+const defaultJsonParser = express.json({ limit: '1mb' });
+const SIGNATURE_ROUTE_RE = /^\/evaluations\/(?:signature\/me|[^/]+\/(?:attach-signature|signoff-signature))\/?$/;
+app.use((req, res, next) => {
+  if (SIGNATURE_ROUTE_RE.test(req.path)) return next();
+  return defaultJsonParser(req, res, next);
+});
 
 import cookieParser from 'cookie-parser';
 app.use(cookieParser());
