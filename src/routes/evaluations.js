@@ -926,6 +926,7 @@ router.get('/:id/self-assessment', requireAuth, async (req, res, next) => {
       waivedNote: ev.waived_self_assessment_note ?? null,
       goals: ev.goals,
       attendance: ev.attendance,
+      incidents: ev.incidents,
       scores: ev.scores,
       comments: ev.comments,
       part_h: ev.part_h,
