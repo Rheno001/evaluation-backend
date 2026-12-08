@@ -471,6 +471,45 @@ function drawEvaluationPdf(doc, { ev, sigs, nameOf, feedbackEntries = [] }) {
     ['Overall score', agreed.total === null ? '–' : `${agreed.total.toFixed(1)} / 100`],
   ]);
 
+  const incidentsList = Array.isArray(ev.incidents) ? ev.incidents : [];
+  if (incidentsList.length) {
+    sectionTitle(doc, 'Part A1 — Notable Incidents & HR Flags');
+    table(doc,
+      [{ label: 'DATE', width: 80 }, { label: 'SEVERITY', width: 75 },
+       { label: 'DESCRIPTION', width: 200 }, { label: 'ACTION TAKEN', width: 140 }],
+      incidentsList.map((inc) => ({
+        cells: [
+          inc.date ? String(inc.date).slice(0, 10) : '–',
+          inc.severity || '–',
+          inc.description || inc.title || '–',
+          inc.actionTaken || '–',
+        ],
+      }))
+    );
+  }
+
+  const attendanceList = Array.isArray(ev.attendance) ? ev.attendance : [];
+  if (attendanceList.length) {
+    sectionTitle(doc, 'Part B1 — Attendance Log');
+    table(doc,
+      [{ label: 'MEETING TYPE', width: 145 }, { label: 'SCHED.', width: 45, align: 'center' },
+       { label: 'ATT.', width: 45, align: 'center' }, { label: 'LATE', width: 45, align: 'center' },
+       { label: 'ABS.', width: 45, align: 'center' }, { label: 'AUTH.', width: 45, align: 'center' },
+       { label: 'REASON', width: 125 }],
+      attendanceList.map((row) => ({
+        cells: [
+          row.meetingName || '–',
+          String(row.scheduled ?? 0),
+          String(row.attended ?? 0),
+          String(row.lateArrivals ?? 0),
+          String(row.absent ?? 0),
+          String(row.authorisedAbsences ?? 0),
+          row.reason || '–',
+        ],
+      }))
+    );
+  }
+
   sectionTitle(doc, 'Score summary');
   table(doc,
     [{ label: 'PART', width: 195 }, { label: 'WEIGHT', width: 60, align: 'center' },
