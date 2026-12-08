@@ -1040,11 +1040,49 @@ router.post('/:id/goals/reject', requireAuth, async (req, res, next) => {
   }
 });
 
+function validateScorePatch(scores, goals) {
+  const isValidScore = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 5;
+  if (scores !== undefined) {
+    if (!scores || typeof scores !== 'object' || Array.isArray(scores)) {
+      return 'scores must be an object.';
+    }
+    for (const [partKey, partObj] of Object.entries(scores)) {
+      if (!partObj || typeof partObj !== 'object' || Array.isArray(partObj)) continue;
+      for (const [critKey, critObj] of Object.entries(partObj)) {
+        if (!critObj || typeof critObj !== 'object' || Array.isArray(critObj)) continue;
+        for (const stage of ['staff', 'supervisor', 'agreed']) {
+          const val = critObj[stage];
+          if (val !== undefined && val !== null && !isValidScore(val)) {
+            return `Invalid score for ${partKey}.${critKey}.${stage}: must be a number between 1 and 5.`;
+          }
+        }
+      }
+    }
+  }
+  if (Array.isArray(goals)) {
+    for (const g of goals) {
+      if (!g || typeof g !== 'object') continue;
+      for (const stage of ['staff', 'supervisor', 'agreed']) {
+        const val = g[stage];
+        if (val !== undefined && val !== null && !isValidScore(val)) {
+          return `Invalid goal score for ${g.id || 'goal'}.${stage}: must be a number between 1 and 5.`;
+        }
+      }
+    }
+  }
+  return null;
+}
+router.validateScorePatch = validateScorePatch;
+
 // ── PATCH /evaluations/:id/self ───────────────────────────────────────────
 router.patch('/:id/self', requireAuth, async (req, res, next) => {
   try {
     const { id } = req.params;
     const { scores, comments, goals } = req.body ?? {};
+    const scoreError = validateScorePatch(scores, goals);
+    if (scoreError) {
+      return res.status(400).json({ error: scoreError });
+    }
     const ev = await getEvalOrFail(res, id, null);
     if (!ev) return;
 
@@ -1066,6 +1104,14 @@ router.patch('/:id/self', requireAuth, async (req, res, next) => {
     if (comments !== undefined) {
       setClauses.push(`comments = $${idx++}`);
       values.push(JSON.stringify(mergeJsonValues(ev.comments ?? {}, comments)));
+    }
+    if (Array.isArray(goals)) {
+      const merged = (ev.goals ?? []).map((g) => {
+        const inc = goals.find((x) => x.id === g.id);
+        return inc ? { ...g, supervisor: inc.supervisor ?? g.supervisor } : g;
+      });
+      setClauses.push(`goals = $${idx++}`);
+      values.push(JSON.stringify(merged));
     }
     if (Array.isArray(goals)) {
       const merged = (ev.goals ?? []).map((g) => {
@@ -1155,7 +1201,11 @@ router.post('/:id/self/submit', requireAuth, async (req, res, next) => {
 router.patch('/:id/supervisor', requireAuth, async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { scores, comments } = req.body ?? {};
+    const { scores, comments, goals } = req.body ?? {};
+    const scoreError = validateScorePatch(scores, goals);
+    if (scoreError) {
+      return res.status(400).json({ error: scoreError });
+    }
     const ev = await getEvalOrFail(res, id, null);
     if (!ev) return;
     if (blockOwnEvaluation(ev, req.user, res, 'evaluate')) return;
@@ -1174,6 +1224,14 @@ router.patch('/:id/supervisor', requireAuth, async (req, res, next) => {
     if (comments !== undefined) {
       setClauses.push(`comments = $${idx++}`);
       values.push(JSON.stringify(mergeJsonValues(ev.comments ?? {}, comments)));
+    }
+    if (Array.isArray(goals)) {
+      const merged = (ev.goals ?? []).map((g) => {
+        const inc = goals.find((x) => x.id === g.id);
+        return inc ? { ...g, supervisor: inc.supervisor ?? g.supervisor } : g;
+      });
+      setClauses.push(`goals = $${idx++}`);
+      values.push(JSON.stringify(merged));
     }
     setClauses.push(`supervisor_scored_by = $${idx++}`);
     values.push(req.user.id);
