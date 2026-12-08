@@ -1109,14 +1109,6 @@ router.patch('/:id/self', requireAuth, async (req, res, next) => {
     if (Array.isArray(goals)) {
       const merged = (ev.goals ?? []).map((g) => {
         const inc = goals.find((x) => x.id === g.id);
-        return inc ? { ...g, supervisor: inc.supervisor ?? g.supervisor } : g;
-      });
-      setClauses.push(`goals = $${idx++}`);
-      values.push(JSON.stringify(merged));
-    }
-    if (Array.isArray(goals)) {
-      const merged = (ev.goals ?? []).map((g) => {
-        const inc = goals.find((x) => x.id === g.id);
         return inc ? { ...g, achieved: inc.achieved ?? g.achieved, staff: inc.staff ?? g.staff } : g;
       });
       setClauses.push(`goals = $${idx++}`);
